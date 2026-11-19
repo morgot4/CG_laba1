@@ -103,6 +103,20 @@ Texture loadTexture(const char* path, VkFormat format) {
 	return texture;
 }
 
+Texture createBlackTexture() {
+	const unsigned char pixel[4] = { 0, 0, 0, 255 };
+	const VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+	Texture texture;
+	texture.width = texture.height = 1;
+	if (!createTextureImage(texture, format) || !transferPixels(texture, pixel) ||
+	    !createTextureView(texture, format)) {
+		std::cerr << "Failed to create black fallback texture\n";
+		destroyTexture(texture);
+		return {};
+	}
+	return texture;
+}
+
 void destroyTexture(Texture texture) {
 	vkDestroyImageView(internal::context.device, texture.view, nullptr);
 	vmaDestroyImage(internal::context.allocator, texture.image, texture.allocation);
@@ -111,7 +125,7 @@ void destroyTexture(Texture texture) {
 VkSampler createTextureSampler() {
 	const VkSamplerCreateInfo info = {
 		.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
-		.magFilter = VK_FILTER_LINEAR, .minFilter = VK_FILTER_LINEAR,
+		.magFilter = VK_FILTER_NEAREST, .minFilter = VK_FILTER_NEAREST,
 		.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
 		.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT,
 		.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT,

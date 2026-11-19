@@ -19,10 +19,11 @@ cmake --build build-debug --parallel
 [lab3_guide.md](../lab3_guide.md). Результаты проверок: [lab3_verification.md](../lab3_verification.md).
 
 `Material` выбирает текстуры; `Animated sampling (push)` включает эффект.
-Кнопка `All lights off (emission demo)` позволяет увидеть свечение лавы в темноте.
+Кнопка `All lights off (emission demo)` позволяет увидеть свечение светокамня в темноте.
 Параметры текстур и движения сферы имеют независимые переключатели воспроизведения.
 
-Изображения уже подготовлены. Для повторной генерации: `python3 tools/generate_textures.py`.
+Используются три скачанные текстуры Minecraft: камень, алмазный блок и светокамень.
+Оригинальные PNG 16×16 лежат в `textures/minecraft/`; фильтрация NEAREST сохраняет пиксельный рисунок.
 Описание материалов: [textures/README.md](textures/README.md).
 
 Ниже сохранена исходная инструкция стартового приложения; замечание об отсутствии поддержки

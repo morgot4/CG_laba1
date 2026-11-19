@@ -15,10 +15,9 @@ struct MaterialFiles {
 };
 
 constexpr MaterialFiles files[count] = {
-	{ "Ceramic tiles", "textures/ceramic_albedo.png", "textures/ceramic_specular.png", nullptr },
-	{ "Copper panels", "textures/copper_albedo.png", "textures/copper_specular.png", nullptr },
-	{ "Lava (emissive)", "textures/lava_albedo.png", "textures/lava_specular.png", "textures/lava_emissive.png" },
-	{ "UV grid (matte)", "textures/uv_grid.png", nullptr, nullptr },
+	{ "Minecraft: Stone", "textures/minecraft/stone.png", nullptr, nullptr },
+	{ "Minecraft: Diamond block", "textures/minecraft/diamond_block.png", "textures/minecraft/diamond_block.png", nullptr },
+	{ "Minecraft: Glowstone", "textures/minecraft/glowstone.png", nullptr, "textures/minecraft/glowstone.png" },
 };
 
 struct Material {
@@ -35,7 +34,7 @@ VkSampler sampler;
 }
 
 bool initialize() {
-	black = graphics::loadTexture("textures/black.png", VK_FORMAT_R8G8B8A8_UNORM);
+	black = graphics::createBlackTexture();
 	sampler = graphics::createTextureSampler();
 	if (!black.view || !sampler) return false;
 	for (int i = 0; i < count; ++i) {

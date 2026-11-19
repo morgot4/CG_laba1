@@ -13,6 +13,7 @@ struct Texture {
 };
 
 Texture loadTexture(const char* path, VkFormat format);
+Texture createBlackTexture();
 void destroyTexture(Texture texture);
 VkSampler createTextureSampler();
 

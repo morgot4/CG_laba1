@@ -4,7 +4,7 @@
 
 namespace materials {
 
-constexpr int count = 4;
+constexpr int count = 3;
 
 bool initialize();
 void shutdown();
