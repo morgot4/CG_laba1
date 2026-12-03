@@ -2,6 +2,26 @@
 
 #include <cmath>
 
+namespace {
+
+float dot(Vec3 a, Vec3 b) {
+	return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+}
+
+Vec3 add(Vec3 a, Vec3 b) { return { a.x + b.x, a.y + b.y, a.z + b.z }; }
+Vec3 mul(Vec3 v, float scale) { return { v.x * scale, v.y * scale, v.z * scale }; }
+
+Vec3 cross(Vec3 a, Vec3 b) {
+	return { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x };
+}
+
+Vec3 normalizeVec(Vec3 v) {
+	float length = std::sqrt(dot(v, v));
+	return length > 0.0001f ? mul(v, 1.0f / length) : Vec3{ 0, 0, 0 };
+}
+
 float radians(float degrees) {
 	return degrees * pi / 180.0f;
 }
@@ -83,6 +103,23 @@ Mat4 rotationZMatrix(float angle) {
 	setElement(result, 1, 0, s);
 	setElement(result, 1, 1, c);
 	return result;
+}
+
+Mat4 lookAtMatrix(Vec3 eye, Vec3 target, Vec3 reference_up) {
+	Vec3 forward = normalizeVec(add(target, mul(eye, -1.0f)));
+	Vec3 right = normalizeVec(cross(forward, reference_up));
+	Vec3 up = cross(right, forward);
+	Vec3 back = mul(forward, -1.0f);
+	const Vec3 axes[] = { right, up, back };
+
+	Mat4 view = identityMatrix();
+	for (int row = 0; row < 3; ++row) {
+		setElement(view, row, 0, axes[row].x);
+		setElement(view, row, 1, axes[row].y);
+		setElement(view, row, 2, axes[row].z);
+		setElement(view, row, 3, -dot(axes[row], eye));
+	}
+	return view;
 }
 
 Mat4 perspectiveMatrix(float fov_y, float aspect, float near_plane, float far_plane) {

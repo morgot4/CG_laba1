@@ -4,6 +4,7 @@
 
 namespace materials {
 
+constexpr int stone = 0;
 constexpr int count = 3;
 
 bool initialize();

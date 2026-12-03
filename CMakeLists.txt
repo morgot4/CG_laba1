@@ -13,6 +13,7 @@ add_executable(${PROJECT_NAME}
 	source/graphics_upload.cpp
 	source/texture.cpp
 	source/materials.cpp
+	source/shadow_map.cpp
 )
 
 target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb)
@@ -60,7 +61,7 @@ FetchContent_Declare(
 	GIT_TAG v1.92.9
 )
 
-find_package(Vulkan REQUIRED)
+find_package(Vulkan 1.3 REQUIRED)
 
 set(GLFW_LIBRARY_TYPE STATIC)
 set(GLFW_BUILD_EXAMPLES OFF)
@@ -122,7 +123,10 @@ if(GLSLC_FOUND)
 	compile_shader(sphere.frag)
 	compile_shader(marker.vert)
 	compile_shader(marker.frag)
+	compile_shader(shadow.vert)
 
 	add_custom_target(shaders DEPENDS ${_SHADER_BINARIES})
 	add_dependencies(${PROJECT_NAME} shaders)
+else()
+	message(FATAL_ERROR "glslc is required to build the shaders. Install the Vulkan SDK and add glslc to PATH.")
 endif()

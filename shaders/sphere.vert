@@ -2,6 +2,7 @@
 
 layout(set = 0, binding = 0) uniform Scene {
     mat4 view_projection;
+    mat4 shadow_view_projection;
     vec4 camera_position;
     vec4 camera_direction;
     vec4 ambient;
@@ -22,6 +23,7 @@ layout(location = 2) in vec2 in_uv;
 layout(location = 0) out vec3 world_position;
 layout(location = 1) out vec3 world_normal;
 layout(location = 2) out vec2 texture_uv;
+layout(location = 3) out vec4 shadow_clip_position;
 
 void main() {
     vec4 world = object.model * vec4(in_position, 1.0);
@@ -29,4 +31,5 @@ void main() {
     world_position = world.xyz;
     world_normal = transpose(inverse(mat3(object.model))) * in_normal;
     texture_uv = in_uv;
+    shadow_clip_position = scene.shadow_view_projection * world;
 }

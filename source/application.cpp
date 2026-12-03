@@ -14,6 +14,7 @@
 #include "math3d.hpp"
 #include "mesh.hpp"
 #include "materials.hpp"
+#include "shadow_map.hpp"
 
 namespace application {
 
@@ -22,6 +23,8 @@ namespace {
 const int max_objects = 5;
 const int sphere_stacks = 32;
 const int sphere_slices = 32;
+constexpr float floor_height = -1.05f;
+constexpr float floor_half_size = 6.0f;
 
 const float default_positions[max_objects][3] = {
 	{ -2.2f, 0.0f, 0.0f },
@@ -57,10 +60,11 @@ struct SceneObject {
 
 struct alignas(16) SceneUniforms {
 	Mat4 view_projection;
+	Mat4 shadow_view_projection;
 	float camera_position[4];
 	float camera_direction[4];
 	float ambient[4];
-	float directional_direction[4];
+	float directional_direction[4]; // XYZ: ray direction, W: apply sun shadows.
 	float directional_color[4];
 	int32_t light_counts[4];
 };
@@ -97,7 +101,8 @@ struct MarkerPush {
 	float color[4];
 };
 
-static_assert(sizeof(SceneUniforms) == 160);
+static_assert(sizeof(SceneUniforms) == 224);
+static_assert(offsetof(SceneUniforms, shadow_view_projection) == 64);
 static_assert(sizeof(ObjectUniforms) == 96);
 static_assert(sizeof(SamplingPush) == 32);
 static_assert(offsetof(SamplingPush, enabled) == 16);
@@ -117,28 +122,37 @@ float orthographic_size = 3.0f;
 float near_plane = 0.1f;
 float far_plane = 100.0f;
 
-float camera_position[3] = { 0.0f, 0.0f, 7.5f };
+float camera_position[3] = { 0.0f, 3.5f, 8.0f };
 float camera_yaw = 0.0f;
-float camera_pitch = 0.0f;
+float camera_pitch = -24.0f;
 float ambient_color[3] = { 1.0f, 1.0f, 1.0f };
 float ambient_intensity = 0.15f;
-float directional_direction[3] = { -0.5f, -1.0f, -0.5f };
+float directional_direction[3] = { -0.55f, -1.0f, 0.65f };
 float directional_color[3] = { 1.0f, 1.0f, 1.0f };
 float directional_intensity = 0.8f;
 bool show_lights = true;
 std::vector<PointLight> point_lights;
 std::vector<SpotLight> spot_lights;
 SceneUniforms scene_uniforms = {};
+bool apply_sun_shadows = true;
+float shadow_width = 12.0f;
+float shadow_constant_bias = 4.0f;
+float shadow_slope_bias = 1.5f;
 
+struct MeshBuffers {
+	graphics::Buffer vertices;
+	graphics::Buffer indices;
+	uint32_t index_count;
+};
 
 double previous_time = 0.0;
 
-graphics::Buffer vertex_buffer;
-graphics::Buffer index_buffer;
+MeshBuffers sphere_mesh;
+MeshBuffers floor_mesh;
 uint32_t vertex_count;
-uint32_t index_count;
 graphics::Buffer model_buffer;
 VkDeviceSize model_stride;
+graphics::ShadowMap shadow_map;
 
 graphics::Buffer scene_buffer;
 graphics::Buffer point_buffer;
@@ -161,6 +175,7 @@ VkPipeline fill_pipeline;
 VkPipeline wireframe_pipeline;
 VkPipeline marker_pipeline;
 VkPipeline cone_pipeline;
+VkPipeline shadow_pipeline;
 
 void resetObject(int index) {
 	SceneObject& object = objects[index];
@@ -191,21 +206,19 @@ void resetObject(int index) {
 	object.spin_speed = 90.0f;
 }
 
-bool createSphereBuffers() {
+bool uploadMesh(const Mesh& mesh, MeshBuffers& buffers) {
+	buffers.vertices = graphics::createDeviceBuffer(mesh.vertices.data(), mesh.vertices.size() * sizeof(Vertex),
+	                                                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+	buffers.indices = graphics::createDeviceBuffer(mesh.indices.data(), mesh.indices.size() * sizeof(uint32_t),
+	                                               VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+	buffers.index_count = (uint32_t)mesh.indices.size();
+	return buffers.vertices.buffer && buffers.indices.buffer;
+}
+
+bool createMeshBuffers() {
 	Mesh sphere = createSphereMesh(sphere_stacks, sphere_slices);
 	vertex_count = (uint32_t)sphere.vertices.size();
-	index_count = (uint32_t)sphere.indices.size();
-
-	VkDeviceSize vertices_size = sphere.vertices.size() * sizeof(Vertex);
-	VkDeviceSize indices_size = sphere.indices.size() * sizeof(uint32_t);
-
-	vertex_buffer = graphics::createDeviceBuffer(sphere.vertices.data(), vertices_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
-	index_buffer = graphics::createDeviceBuffer(sphere.indices.data(), indices_size, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
-	if (vertex_buffer.buffer == VK_NULL_HANDLE || index_buffer.buffer == VK_NULL_HANDLE) {
-		return false;
-	}
-
-	return true;
+	return uploadMesh(sphere, sphere_mesh) && uploadMesh(createFloorMesh(floor_half_size, floor_height), floor_mesh);
 }
 
 bool createUniformBuffers() {
@@ -213,25 +226,30 @@ bool createUniformBuffers() {
 	vkGetPhysicalDeviceProperties(graphics::internal::context.physical_device, &properties);
 	VkDeviceSize alignment = properties.limits.minUniformBufferOffsetAlignment;
 	model_stride = (sizeof(ObjectUniforms) + alignment - 1) / alignment * alignment;
-	model_buffer = graphics::createBuffer(model_stride * max_objects, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+	model_buffer = graphics::createBuffer(model_stride * (max_objects + 1), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
 	std::cout << "Dynamic model UBO: record=" << sizeof(ObjectUniforms) << ", alignment=" << alignment
-	          << ", stride=" << model_stride << ", total=" << model_stride * max_objects << '\n';
+	          << ", stride=" << model_stride << ", total=" << model_stride * (max_objects + 1) << '\n';
 	scene_buffer = graphics::createBuffer(sizeof(SceneUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
 	point_buffer = graphics::createBuffer(sizeof(PointLight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
 	spot_buffer = graphics::createBuffer(sizeof(SpotLight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
 	point_capacity = spot_capacity = 1;
-	return model_buffer.buffer && scene_buffer.buffer && point_buffer.buffer && spot_buffer.buffer;
+	const ObjectUniforms floor = { identityMatrix(), { 0.9f, 0.9f, 0.9f, 1.0f }, { 0, 0, 0, 32 } };
+	return model_buffer.buffer && scene_buffer.buffer && point_buffer.buffer && spot_buffer.buffer &&
+	       graphics::uploadToBuffer(model_buffer, &floor, sizeof(floor), max_objects * model_stride);
 }
 
 bool createDescriptorSetLayout() {
+	// Portability devices may only support comparison with an immutable sampler.
+	const VkSampler shadow_sampler = shadow_map.comparisonSampler();
 	const VkDescriptorSetLayoutBinding scene_bindings[] = {
 		{ 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
 		{ 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
 		{ 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
+		{ 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, &shadow_sampler },
 	};
 	const VkDescriptorSetLayoutCreateInfo scene_info = {
 		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-		.bindingCount = 3, .pBindings = scene_bindings,
+		.bindingCount = 4, .pBindings = scene_bindings,
 	};
 	VkDevice device = graphics::internal::context.device;
 	if (vkCreateDescriptorSetLayout(device, &scene_info, nullptr, &scene_set_layout) != VK_SUCCESS) return false;
@@ -252,7 +270,7 @@ bool createDescriptorPool() {
 	const VkDescriptorPoolSize sizes[] = {
 		{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1 },
 		{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, materials::count },
-		{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 * materials::count },
+		{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 * materials::count + 1 },
 		{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 },
 	};
 	const VkDescriptorPoolCreateInfo info = {
@@ -285,6 +303,16 @@ bool createDescriptorSets() {
 	writeBufferDescriptor(scene_set, 0, scene_buffer, sizeof(SceneUniforms), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
 	writeBufferDescriptor(scene_set, 1, point_buffer, sizeof(PointLight), VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
 	writeBufferDescriptor(scene_set, 2, spot_buffer, sizeof(SpotLight), VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+	const VkDescriptorImageInfo image = shadow_map.descriptorInfo();
+	const VkWriteDescriptorSet shadow_write = {
+		.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+		.dstSet = scene_set,
+		.dstBinding = 3,
+		.descriptorCount = 1,
+		.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+		.pImageInfo = &image,
+	};
+	vkUpdateDescriptorSets(graphics::internal::context.device, 1, &shadow_write, 0, nullptr);
 	return materials::createDescriptorSets(descriptor_pool, descriptor_set_layout, model_buffer, sizeof(ObjectUniforms));
 }
 
@@ -310,6 +338,10 @@ bool createPipelines() {
 	VkShaderModule fragment = graphics::createShaderModule("shaders/sphere.frag.spv");
 	VkShaderModule marker_vertex = graphics::createShaderModule("shaders/marker.vert.spv");
 	VkShaderModule marker_fragment = graphics::createShaderModule("shaders/marker.frag.spv");
+	VkShaderModule shadow_vertex = graphics::createShaderModule("shaders/shadow.vert.spv");
+	if (shadow_vertex) {
+		shadow_pipeline = graphics::createShadowPipeline(pipeline_layout, shadow_vertex, shadow_map.depthFormat());
+	}
 	if (vertex && fragment) {
 		fill_pipeline = graphics::createPipeline(pipeline_layout, vertex, fragment, VK_POLYGON_MODE_FILL);
 		wireframe_pipeline = graphics::createPipeline(pipeline_layout, vertex, fragment, VK_POLYGON_MODE_LINE);
@@ -324,7 +356,8 @@ bool createPipelines() {
 	vkDestroyShaderModule(device, fragment, nullptr);
 	vkDestroyShaderModule(device, marker_vertex, nullptr);
 	vkDestroyShaderModule(device, marker_fragment, nullptr);
-	return fill_pipeline && wireframe_pipeline && marker_pipeline && cone_pipeline;
+	vkDestroyShaderModule(device, shadow_vertex, nullptr);
+	return fill_pipeline && wireframe_pipeline && marker_pipeline && cone_pipeline && shadow_pipeline;
 }
 
 Mat4 computeModelMatrix(SceneObject object) {
@@ -364,6 +397,19 @@ Mat4 computeProjectionMatrix() {
 	float half_height = orthographic_size;
 	float half_width = orthographic_size * aspect;
 	return orthographicMatrix(-half_width, half_width, -half_height, half_height, near_plane, far_plane);
+}
+
+Mat4 computeShadowViewProjection() {
+	Vec3 direction = normalizeVec({ directional_direction[0], directional_direction[1], directional_direction[2] });
+	if (direction.x == 0.0f && direction.y == 0.0f && direction.z == 0.0f) {
+		direction = { 0, -1, 0 };
+	}
+	const Vec3 target = { 0.0f, -0.5f, 0.0f };
+	const Vec3 eye = add(target, mul(direction, -16.0f));
+	const Vec3 reference_up = std::abs(direction.y) < 0.99f ? Vec3{ 0, 1, 0 } : Vec3{ 1, 0, 0 };
+	const float half_width = shadow_width * 0.5f;
+	Mat4 projection = orthographicMatrix(-half_width, half_width, -half_width, half_width, 0.1f, 40.0f);
+	return multiply(projection, lookAtMatrix(eye, target, reference_up));
 }
 
 void handleMouseInput() {
@@ -481,6 +527,12 @@ void drawLightSettings() {
 	ImGui::DragFloat3("Directional direction", directional_direction, 0.02f);
 	ImGui::ColorEdit3("Directional color", directional_color);
 	ImGui::SliderFloat("Directional intensity", &directional_intensity, 0.0f, 5.0f);
+	ImGui::SeparatorText("Sun shadows");
+	ImGui::Checkbox("Apply sun shadows", &apply_sun_shadows);
+	ImGui::SliderFloat("Shadow projection width", &shadow_width, 4.0f, 26.0f, "%.1f");
+	ImGui::Text("Coverage: %.1f x %.1f (area %.1f)", shadow_width, shadow_width, shadow_width * shadow_width);
+	ImGui::SliderFloat("Depth bias (constant)", &shadow_constant_bias, 0.0f, 32.0f, "%.2f");
+	ImGui::SliderFloat("Depth bias (slope)", &shadow_slope_bias, 0.0f, 4.0f, "%.2f");
 	ImGui::Checkbox("Show light markers and cones", &show_lights);
 	if (ImGui::Button("Add point light")) {
 		point_lights.push_back({ { 2, 2, 2, 0 }, { 1, 0.8f, 0.5f, 12 } });
@@ -526,9 +578,9 @@ void drawSceneWindow() {
 	ImGui::SetNextWindowSize(ImVec2(330.0f, 700.0f), ImGuiCond_FirstUseEver);
 	ImGui::Begin("Scene");
 	ImGui::Text("FPS: %.0f", ImGui::GetIO().Framerate);
-	ImGui::Text("Sphere mesh: %u vertices, %u triangles", vertex_count, index_count / 3);
-	ImGui::Text("Lab 3: Texture mapping");
+	ImGui::Text("Sphere mesh: %u vertices, %u triangles", vertex_count, sphere_mesh.index_count / 3);
 
+	ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.43f);
 	drawProjectionSettings();
 	drawCameraSettings();
 	drawLightSettings();
@@ -545,6 +597,7 @@ void drawSceneWindow() {
 		directional_intensity = 0.8f;
 	}
 
+	ImGui::PopItemWidth();
 	ImGui::End();
 }
 
@@ -589,7 +642,7 @@ void beginRenderPass(const graphics::internal::FrameData& fd) {
 	vkCmdBeginRenderPass(fd.command_buffer, &render_pass_begin, VK_SUBPASS_CONTENTS_INLINE);
 }
 
-void drawObjects(VkCommandBuffer command_buffer) {
+void setSceneViewport(VkCommandBuffer command_buffer) {
 	VkExtent2D extent = graphics::internal::context.swapchain_extent;
 
 	const VkViewport viewport = {
@@ -604,33 +657,53 @@ void drawObjects(VkCommandBuffer command_buffer) {
 
 	vkCmdSetViewport(command_buffer, 0, 1, &viewport);
 	vkCmdSetScissor(command_buffer, 0, 1, &scissor);
+}
 
-	if (wireframe) {
-		vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, wireframe_pipeline);
-	} else {
-		vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, fill_pipeline);
-	}
-
+void bindMesh(VkCommandBuffer command, const MeshBuffers& mesh) {
 	const VkDeviceSize vertex_offset = 0;
-	vkCmdBindVertexBuffers(command_buffer, 0, 1, &vertex_buffer.buffer, &vertex_offset);
-	vkCmdBindIndexBuffer(command_buffer, index_buffer.buffer, 0, VK_INDEX_TYPE_UINT32);
+	vkCmdBindVertexBuffers(command, 0, 1, &mesh.vertices.buffer, &vertex_offset);
+	vkCmdBindIndexBuffer(command, mesh.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+}
 
-	vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout, 0, 1, &scene_set, 0, nullptr);
-	for (int i = 0; i < object_count; i++) {
-		VkDescriptorSet material = materials::descriptorSet(objects[i].material);
-		uint32_t dynamic_offset = (uint32_t)(i * model_stride);
-		vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout,
-		                        1, 1, &material, 1, &dynamic_offset);
-		SamplingPush sampling = {
-			{ objects[i].uv_scale[0], objects[i].uv_scale[1] },
-			objects[i].sampling_time, objects[i].sampling_strength,
-			objects[i].sampling_enabled ? 1 : 0, objects[i].emission_strength, { 0, 0 },
-		};
-		vkCmdPushConstants(command_buffer, pipeline_layout, VK_SHADER_STAGE_FRAGMENT_BIT,
-		                   0, sizeof(sampling), &sampling);
-		vkCmdDrawIndexed(command_buffer, index_count, 1, 0, 0, 0);
+void drawSurface(VkCommandBuffer command, uint32_t index_count, int model_index, int material_index,
+                 const SamplingPush* sampling) {
+	VkDescriptorSet material = materials::descriptorSet(material_index);
+	uint32_t dynamic_offset = (uint32_t)(model_index * model_stride);
+	vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout,
+	                        1, 1, &material, 1, &dynamic_offset);
+	if (sampling) {
+		vkCmdPushConstants(command, pipeline_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(*sampling), sampling);
 	}
+	vkCmdDrawIndexed(command, index_count, 1, 0, 0, 0);
+}
+
+void drawGeometry(VkCommandBuffer command, bool depth_only) {
+	vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, depth_only ? shadow_pipeline : fill_pipeline);
+	vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout, 0, 1, &scene_set, 0, nullptr);
+
+	bindMesh(command, floor_mesh);
+	const SamplingPush floor_sampling = { .uv_scale = { 8.0f, 8.0f } };
+	drawSurface(command, floor_mesh.index_count, max_objects, materials::stone, depth_only ? nullptr : &floor_sampling);
+
+	if (!depth_only && wireframe) {
+		vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, wireframe_pipeline);
+	}
+	bindMesh(command, sphere_mesh);
+	for (int i = 0; i < object_count; i++) {
+		const SceneObject& object = objects[i];
+		const SamplingPush sampling = {
+			{ object.uv_scale[0], object.uv_scale[1] },
+			object.sampling_time, object.sampling_strength,
+			object.sampling_enabled ? 1 : 0, object.emission_strength, { 0, 0 },
+		};
+		drawSurface(command, sphere_mesh.index_count, i, object.material, depth_only ? nullptr : &sampling);
+	}
+}
+
+void drawLightMarkers(VkCommandBuffer command_buffer) {
 	if (!show_lights) return;
+	bindMesh(command_buffer, sphere_mesh);
+	const VkDeviceSize vertex_offset = 0;
 	vkCmdBindPipeline(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, marker_pipeline);
 	vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, marker_pipeline_layout,
 	                        0, 1, &scene_set, 0, nullptr);
@@ -638,7 +711,7 @@ void drawObjects(VkCommandBuffer command_buffer) {
 		MarkerPush marker = { multiply(translationMatrix(position[0], position[1], position[2]), scaleMatrix(0.12f, 0.12f, 0.12f)),
 		                      { color[0], color[1], color[2], 1.0f } };
 		vkCmdPushConstants(command_buffer, marker_pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(marker), &marker);
-		vkCmdDrawIndexed(command_buffer, index_count, 1, 0, 0, 0);
+		vkCmdDrawIndexed(command_buffer, sphere_mesh.index_count, 1, 0, 0, 0);
 	};
 	for (const auto& light : point_lights) draw_marker(light.position, light.color_intensity);
 	for (const auto& light : spot_lights) draw_marker(light.position, light.color_intensity);
@@ -653,7 +726,7 @@ void drawObjects(VkCommandBuffer command_buffer) {
 
 bool createResources() {
 	if (!materials::initialize()) return false;
-	if (!createSphereBuffers()) {
+	if (!createMeshBuffers() || !shadow_map.initialize()) {
 		return false;
 	}
 	if (!createUniformBuffers()) {
@@ -696,6 +769,7 @@ void shutdown() {
 	vkDestroyPipeline(context.device, marker_pipeline, nullptr);
 	vkDestroyPipeline(context.device, wireframe_pipeline, nullptr);
 	vkDestroyPipeline(context.device, fill_pipeline, nullptr);
+	vkDestroyPipeline(context.device, shadow_pipeline, nullptr);
 	vkDestroyPipelineLayout(context.device, pipeline_layout, nullptr);
 	vkDestroyPipelineLayout(context.device, marker_pipeline_layout, nullptr);
 
@@ -703,6 +777,7 @@ void shutdown() {
 	vkDestroyDescriptorSetLayout(context.device, descriptor_set_layout, nullptr);
 	vkDestroyDescriptorSetLayout(context.device, scene_set_layout, nullptr);
 
+	shadow_map.shutdown();
 	materials::shutdown();
 	graphics::destroyBuffer(model_buffer);
 	graphics::destroyBuffer(cone_staging);
@@ -710,8 +785,10 @@ void shutdown() {
 	graphics::destroyBuffer(spot_buffer);
 	graphics::destroyBuffer(point_buffer);
 	graphics::destroyBuffer(scene_buffer);
-	graphics::destroyBuffer(index_buffer);
-	graphics::destroyBuffer(vertex_buffer);
+	graphics::destroyBuffer(sphere_mesh.indices);
+	graphics::destroyBuffer(sphere_mesh.vertices);
+	graphics::destroyBuffer(floor_mesh.indices);
+	graphics::destroyBuffer(floor_mesh.vertices);
 }
 
 void update(double time) {
@@ -723,6 +800,7 @@ void update(double time) {
 	drawObjectWindow();
 
 	scene_uniforms.view_projection = multiply(computeProjectionMatrix(), computeViewMatrix());
+	scene_uniforms.shadow_view_projection = computeShadowViewProjection();
 	for (int k = 0; k < 3; k++) {
 		scene_uniforms.camera_position[k] = camera_position[k];
 		scene_uniforms.ambient[k] = ambient_color[k];
@@ -737,6 +815,7 @@ void update(double time) {
 	scene_uniforms.camera_direction[2] = std::cos(yaw) * std::cos(pitch);
 	scene_uniforms.ambient[3] = ambient_intensity;
 	scene_uniforms.directional_color[3] = directional_intensity;
+	scene_uniforms.directional_direction[3] = apply_sun_shadows ? 1.0f : 0.0f;
 	for (int i = 0; i < object_count; i++) {
 		if (objects[i].animation_playing) objects[i].animation_time += delta_time * objects[i].animation_speed;
 		if (objects[i].sampling_enabled && objects[i].sampling_playing) {
@@ -773,14 +852,6 @@ bool ensureBuffer(graphics::Buffer& buffer, size_t& capacity, size_t count, size
 	return true;
 }
 
-struct Vec3 { float x, y, z; };
-Vec3 add(Vec3 a, Vec3 b) { return { a.x + b.x, a.y + b.y, a.z + b.z }; }
-Vec3 mul(Vec3 a, float s) { return { a.x * s, a.y * s, a.z * s }; }
-Vec3 cross(Vec3 a, Vec3 b) { return { a.y*b.z-a.z*b.y, a.z*b.x-a.x*b.z, a.x*b.y-a.y*b.x }; }
-Vec3 normalizeVec(Vec3 v) {
-	float length = std::sqrt(v.x*v.x + v.y*v.y + v.z*v.z);
-	return length > 0.0001f ? mul(v, 1.0f / length) : Vec3{ 0, 0, 0 };
-}
 void addLine(std::vector<Vertex>& vertices, Vec3 a, Vec3 b) {
 	Vertex first = {}; first.position[0] = a.x; first.position[1] = a.y; first.position[2] = a.z;
 	Vertex second = {}; second.position[0] = b.x; second.position[1] = b.y; second.position[2] = b.z;
@@ -843,8 +914,14 @@ void render(const graphics::internal::FrameData& fd) {
 		graphics::copyBuffer(fd.command_buffer, cone_staging, cone_buffer, cone_vertices.size() * sizeof(Vertex),
 		                     VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT);
 	}
+	shadow_map.begin(fd.command_buffer, shadow_constant_bias, shadow_slope_bias);
+	drawGeometry(fd.command_buffer, true);
+	shadow_map.end(fd.command_buffer);
+
 	beginRenderPass(fd);
-	drawObjects(fd.command_buffer);
+	setSceneViewport(fd.command_buffer);
+	drawGeometry(fd.command_buffer, false);
+	drawLightMarkers(fd.command_buffer);
 	vkCmdEndRenderPass(fd.command_buffer);
 	vkEndCommandBuffer(fd.command_buffer);
 }

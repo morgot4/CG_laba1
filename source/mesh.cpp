@@ -47,3 +47,15 @@ Mesh createSphereMesh(int stacks, int slices) {
 
 	return mesh;
 }
+
+Mesh createFloorMesh(float half_size, float height) {
+	return {
+		.vertices = {
+			{ { -half_size, height, -half_size }, { 0, 1, 0 }, { 0, 0 } },
+			{ { -half_size, height,  half_size }, { 0, 1, 0 }, { 0, 1 } },
+			{ {  half_size, height,  half_size }, { 0, 1, 0 }, { 1, 1 } },
+			{ {  half_size, height, -half_size }, { 0, 1, 0 }, { 1, 0 } },
+		},
+		.indices = { 0, 1, 2, 0, 2, 3 },
+	};
+}

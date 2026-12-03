@@ -22,5 +22,6 @@ VkPipeline createPipeline(VkPipelineLayout layout, VkShaderModule vertex_shader,
                           VkShaderModule fragment_shader, VkPolygonMode polygon_mode,
                           VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
                           bool position_only = false);
+VkPipeline createShadowPipeline(VkPipelineLayout layout, VkShaderModule vertex_shader, VkFormat depth_format);
 
 }

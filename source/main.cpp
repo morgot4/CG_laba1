@@ -17,7 +17,7 @@ namespace {
 constexpr int32_t default_window_width = 1600;
 constexpr int32_t default_window_height = 900;
 
-constexpr char default_window_title[] = "Lab 3: Texture Mapping";
+constexpr char default_window_title[] = "Lab 4: Shadow Mapping";
 
 GLFWwindow* glfw_window;
 
@@ -63,11 +63,13 @@ int main() {
 	if (!graphics::internal::initialize(glfw_window)) {
 		std::cerr << "Failed to initialize graphics\n";
 		status = EXIT_FAILURE;
+		status = EXIT_FAILURE;
 		goto err_graphics_init;
 	}
 
 	if (!application::initialize()) {
 		std::cerr << "Failed to initialize application\n";
+		status = EXIT_FAILURE;
 		status = EXIT_FAILURE;
 		goto err_application_init;
 	}

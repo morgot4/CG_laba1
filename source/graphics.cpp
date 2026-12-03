@@ -72,9 +72,12 @@ VkShaderModule createShaderModule(const char* path) {
 	return shader_module;
 }
 
-VkPipeline createPipeline(VkPipelineLayout layout, VkShaderModule vertex_shader,
-                          VkShaderModule fragment_shader, VkPolygonMode polygon_mode,
-                          VkPrimitiveTopology topology, bool position_only) {
+namespace {
+
+VkPipeline createGraphicsPipeline(VkPipelineLayout layout, VkShaderModule vertex_shader,
+                                  VkShaderModule fragment_shader, VkPolygonMode polygon_mode,
+                                  VkPrimitiveTopology topology, bool position_only, VkFormat depth_format) {
+	const bool depth_only = depth_format != VK_FORMAT_UNDEFINED;
 	const VkPipelineShaderStageCreateInfo stages[2] = {
 		{
 			.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
@@ -141,6 +144,7 @@ VkPipeline createPipeline(VkPipelineLayout layout, VkShaderModule vertex_shader,
 		.polygonMode = polygon_mode,
 		.cullMode = topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT,
 		.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
+		.depthBiasEnable = depth_only ? VK_TRUE : VK_FALSE,
 		.lineWidth = 1.0f,
 	};
 
@@ -164,24 +168,30 @@ VkPipeline createPipeline(VkPipelineLayout layout, VkShaderModule vertex_shader,
 
 	const VkPipelineColorBlendStateCreateInfo color_blend = {
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-		.attachmentCount = 1,
-		.pAttachments = &color_blend_attachment,
+		.attachmentCount = depth_only ? 0u : 1u,
+		.pAttachments = depth_only ? nullptr : &color_blend_attachment,
 	};
 
-	const VkDynamicState dynamic_states[2] = {
+	const VkDynamicState dynamic_states[] = {
 		VK_DYNAMIC_STATE_VIEWPORT,
 		VK_DYNAMIC_STATE_SCISSOR,
+		VK_DYNAMIC_STATE_DEPTH_BIAS,
 	};
 
 	const VkPipelineDynamicStateCreateInfo dynamic_state = {
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
-		.dynamicStateCount = 2,
+		.dynamicStateCount = depth_only ? 3u : 2u,
 		.pDynamicStates = dynamic_states,
 	};
 
+	const VkPipelineRenderingCreateInfo rendering = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+		.depthAttachmentFormat = depth_format,
+	};
 	const VkGraphicsPipelineCreateInfo pipeline_info = {
 		.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
-		.stageCount = 2,
+		.pNext = depth_only ? &rendering : nullptr,
+		.stageCount = depth_only ? 1u : 2u,
 		.pStages = stages,
 		.pVertexInputState = &vertex_input,
 		.pInputAssemblyState = &input_assembly,
@@ -192,7 +202,7 @@ VkPipeline createPipeline(VkPipelineLayout layout, VkShaderModule vertex_shader,
 		.pColorBlendState = &color_blend,
 		.pDynamicState = &dynamic_state,
 		.layout = layout,
-		.renderPass = internal::context.render_pass,
+		.renderPass = depth_only ? VK_NULL_HANDLE : internal::context.render_pass,
 		.subpass = 0,
 	};
 
@@ -203,6 +213,20 @@ VkPipeline createPipeline(VkPipelineLayout layout, VkShaderModule vertex_shader,
 		return VK_NULL_HANDLE;
 	}
 	return pipeline;
+}
+
+}
+
+VkPipeline createPipeline(VkPipelineLayout layout, VkShaderModule vertex_shader,
+                          VkShaderModule fragment_shader, VkPolygonMode polygon_mode,
+                          VkPrimitiveTopology topology, bool position_only) {
+	return createGraphicsPipeline(layout, vertex_shader, fragment_shader, polygon_mode,
+	                              topology, position_only, VK_FORMAT_UNDEFINED);
+}
+
+VkPipeline createShadowPipeline(VkPipelineLayout layout, VkShaderModule vertex_shader, VkFormat depth_format) {
+	return createGraphicsPipeline(layout, vertex_shader, VK_NULL_HANDLE, VK_POLYGON_MODE_FILL,
+	                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, true, depth_format);
 }
 
 }

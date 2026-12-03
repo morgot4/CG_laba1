@@ -2,6 +2,7 @@
 
 layout(set = 0, binding = 0) uniform Scene {
     mat4 view_projection;
+    mat4 shadow_view_projection;
     vec4 camera_position;
     vec4 camera_direction;
     vec4 ambient;
@@ -14,6 +15,7 @@ struct PointLight { vec4 position; vec4 color_intensity; };
 struct SpotLight { vec4 position; vec4 direction_inner; vec4 color_intensity; vec4 outer; };
 layout(std430, set = 0, binding = 1) readonly buffer PointLights { PointLight lights[]; } points;
 layout(std430, set = 0, binding = 2) readonly buffer SpotLights { SpotLight lights[]; } spots;
+layout(set = 0, binding = 3) uniform sampler2DShadow shadow_map;
 layout(std140, set = 1, binding = 0) uniform Object {
     mat4 model;
     vec4 albedo;
@@ -35,6 +37,7 @@ layout(push_constant) uniform Sampling {
 layout(location = 0) in vec3 world_position;
 layout(location = 1) in vec3 world_normal;
 layout(location = 2) in vec2 texture_uv;
+layout(location = 3) in vec4 shadow_clip_position;
 layout(location = 0) out vec4 out_color;
 
 vec3 contribution(vec3 n, vec3 v, vec3 l, vec3 radiance, vec3 albedo, vec3 specular_color) {
@@ -79,6 +82,19 @@ Surface sampleSurface() {
     return surface;
 }
 
+float sunVisibility() {
+    if (scene.directional_direction.w == 0.0) return 1.0;
+
+    vec3 ndc = shadow_clip_position.xyz / shadow_clip_position.w;
+    vec2 uv = ndc.xy * 0.5 + 0.5;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0))) ||
+        ndc.z < 0.0 || ndc.z >= 1.0) {
+        return 1.0;
+    }
+
+    return texture(shadow_map, vec3(uv, ndc.z));
+}
+
 void main() {
     vec3 n = normalize(world_normal);
     vec3 to_camera = scene.camera_position.xyz - world_position;
@@ -90,7 +106,8 @@ void main() {
     vec3 result = scene.ambient.rgb * scene.ambient.w * albedo;
     vec3 direction = scene.directional_direction.xyz;
     if (length(direction) > 0.0001) {
-        result += contribution(n, v, -normalize(direction), scene.directional_color.rgb * scene.directional_color.w, albedo, surface.specular);
+        vec3 sun = scene.directional_color.rgb * scene.directional_color.w;
+        result += sunVisibility() * contribution(n, v, -normalize(direction), sun, albedo, surface.specular);
     }
     for (int i = 0; i < scene.light_counts.x; ++i) {
         vec3 delta = points.lights[i].position.xyz - world_position;

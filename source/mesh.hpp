@@ -15,3 +15,4 @@ struct Mesh {
 };
 
 Mesh createSphereMesh(int stacks, int slices);
+Mesh createFloorMesh(float half_size, float height);
